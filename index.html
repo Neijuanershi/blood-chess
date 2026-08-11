@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>血战模式国际象棋 · 联机版</title>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <style>
+        :root {
+            --bg: #1a1a2e;
+            --panel-bg: #16213e;
+            --text: #e0e0e0;
+            --accent: #c9a96e;
+            --light-cell: #f0d9b5;
+            --dark-cell: #b58863;
+            --selected: rgba(100, 180, 255, 0.6);
+            --castle-glow: rgba(255, 200, 60, 0.9);
+            --ultimate-glow: rgba(255, 80, 80, 0.9);
+            --board-size: min(80vmin, 520px);
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: var(--bg);
+            font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+            display: flex; justify-content: center; align-items: center;
+            min-height: 100vh; user-select: none; -webkit-tap-highlight-color: transparent;
+            padding: 10px;
+        }
+        .container {
+            display: flex; flex-direction: column; align-items: center; gap: 14px;
+            width: 100%; max-width: 600px;
+        }
+        .header h1 {
+            font-size: 1.8em; color: var(--accent);
+            text-shadow: 0 0 20px rgba(201, 169, 110, 0.4);
+            letter-spacing: 2px; text-align: center; margin: 0;
+        }
+        .subtitle { font-size: 0.85em; color: #aaa; text-align: center; margin-top: 4px; }
+        .status-panel {
+            background: var(--panel-bg); border-radius: 12px; padding: 10px 20px;
+            display: flex; align-items: center; justify-content: space-between;
+            width: 100%; color: var(--text); border: 1px solid rgba(255,255,255,0.08);
+            flex-wrap: wrap; gap: 8px;
+        }
+        .turn-indicator { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+        .turn-dot {
+            width: 16px; height: 16px; border-radius: 50%;
+            border: 2px solid rgba(255,255,255,0.4); transition: all 0.3s;
+        }
+        .turn-dot.white { background: #fff; box-shadow: 0 0 12px rgba(255,255,255,0.6); }
+        .turn-dot.black { background: #222; box-shadow: 0 0 12px rgba(0,0,0,0.6); border-color: rgba(255,255,255,0.6); }
+        .game-over-badge {
+            background: #e74c3c; color: #fff; padding: 4px 14px;
+            border-radius: 20px; font-weight: 700; font-size: 0.9em;
+        }
+        .board-outer { display: flex; align-items: stretch; justify-content: center; }
+        .rank-labels {
+            display: flex; flex-direction: column; justify-content: space-around;
+            padding-right: 6px; color: #aaa; font-weight: 700;
+            font-size: clamp(12px, 2vmin, 16px); user-select: none;
+        }
+        .board-inner { display: flex; flex-direction: column; }
+        .board {
+            display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
+            width: var(--board-size); height: var(--board-size);
+            cursor: pointer; border-radius: 4px; overflow: hidden;
+            box-shadow: 0 8px 30px rgba(0,0,0,0.5), 0 0 0 2px rgba(201,169,110,0.4);
+        }
+        .file-labels {
+            display: flex; justify-content: space-around; padding-top: 6px;
+            color: #aaa; font-weight: 700; font-size: clamp(12px, 2vmin, 16px); user-select: none;
+        }
+        .cell { position: relative; width: 100%; height: 100%; transition: background-color 0.15s; }
+        .cell.light { background-color: var(--light-cell); }
+        .cell.dark { background-color: var(--dark-cell); }
+        .cell.selected {
+            background-color: var(--selected) !important;
+            box-shadow: inset 0 0 0 4px rgba(80,160,255,0.9); z-index: 2;
+        }
+        .cell .piece {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: calc(var(--board-size) / 10); line-height: 1;
+            pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,0.3); z-index: 1;
+        }
+        .cell .piece.draggable { pointer-events: auto; cursor: grab; }
+        .highlight-move::after {
+            content: ''; position: absolute; width: 25%; height: 25%;
+            top: 50%; left: 50%; transform: translate(-50%, -50%);
+            border-radius: 50%; background: rgba(0,0,0,0.3); pointer-events: none; z-index: 1;
+        }
+        .highlight-capture::after {
+            content: ''; position: absolute; width: 80%; height: 80%;
+            top: 50%; left: 50%; transform: translate(-50%, -50%);
+            border-radius: 50%; border: 5px solid rgba(0,0,0,0.35);
+            pointer-events: none; z-index: 1; box-sizing: border-box;
+        }
+        .castle-partner { animation: castle-pulse 0.9s ease-in-out infinite; z-index: 3; }
+        @keyframes castle-pulse {
+            0%,100% { box-shadow: inset 0 0 0 6px rgba(255,200,60,0.5); }
+            50% { box-shadow: inset 0 0 0 12px rgba(255,200,60,1); }
+        }
+        .castle-partner.ultimate { animation: ultimate-pulse 0.7s ease-in-out infinite; }
+        @keyframes ultimate-pulse {
+            0%,100% { box-shadow: inset 0 0 0 6px rgba(255,80,80,0.6); }
+            50% { box-shadow: inset 0 0 0 12px rgba(255,80,80,1); }
+        }
+        .castle-partner-icon {
+            position: absolute; bottom: 4px; right: 4px; font-size: 0.55em;
+            color: #c9a96e; font-weight: bold; pointer-events: none; z-index: 4;
+            text-shadow: 0 0 8px #000;
+        }
+        .last-move-from { background-color: rgba(255,255,100,0.4) !important; }
+        .last-move-to { background-color: rgba(255,255,60,0.5) !important; }
+        .btn-row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+        .btn {
+            padding: 10px 20px; border-radius: 25px; border: none;
+            font-weight: 600; cursor: pointer; letter-spacing: 1px;
+            transition: all 0.2s; font-size: 0.95em;
+        }
+        .btn-new { background: var(--accent); color: #1a1a2e; }
+        .btn-new:hover { background: #d4b87a; transform: translateY(-2px); }
+        .btn-undo { background: transparent; border: 2px solid rgba(255,255,255,0.3); color: #ccc; }
+        .btn-undo:hover { border-color: #fff; color: #fff; }
+        .btn-mode { background: transparent; border: 2px solid var(--accent); color: var(--accent); font-weight: 700; }
+        .btn-mode.ultimate {
+            background: rgba(255,80,80,0.2); border-color: #e74c3c;
+            color: #e74c3c; box-shadow: 0 0 15px rgba(255,80,80,0.4);
+        }
+        .btn-mode:hover { filter: brightness(1.2); }
+        .btn-rules { background: transparent; border: 2px solid #7f8c8d; color: #bdc3c7; }
+        .btn-rules:hover { border-color: #fff; color: #fff; background: rgba(255,255,255,0.1); }
+        .rules-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.75); display: flex; align-items: center;
+            justify-content: center; z-index: 200; visibility: hidden; opacity: 0;
+            transition: all 0.3s ease;
+        }
+        .rules-overlay.show { visibility: visible; opacity: 1; }
+        .rules-card {
+            background: #1e2a3a; border-radius: 20px; padding: 30px;
+            max-width: 500px; width: 90%; max-height: 80vh; overflow-y: auto;
+            border: 1px solid rgba(201,169,110,0.4);
+            box-shadow: 0 20px 50px rgba(0,0,0,0.7); color: var(--text);
+            position: relative; font-size: 0.95em; line-height: 1.7;
+        }
+        .rules-card h2 { color: var(--accent); font-size: 1.6em; margin-bottom: 15px; text-align: center; }
+        .rules-card h3 { color: #f39c12; font-size: 1.2em; margin: 20px 0 8px; border-left: 4px solid var(--accent); padding-left: 10px; }
+        .rules-card p, .rules-card li { margin-bottom: 8px; color: #ddd; }
+        .rules-card ul { margin-left: 20px; }
+        .rules-card .highlight { color: #e74c3c; font-weight: bold; }
+        .rules-close { position: absolute; top: 15px; right: 20px; font-size: 1.8em; color: #aaa; cursor: pointer; background: none; border: none; }
+        .rules-close:hover { color: #fff; }
+        .ultimate-badge { background: rgba(255,80,80,0.2); border:1px solid #e74c3c; color:#e74c3c; padding:2px 8px; border-radius:12px; font-size:0.8em; margin-left:8px; }
+        .promotion-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center;
+            z-index: 100;
+        }
+        .promotion-dialog {
+            background: var(--panel-bg); border-radius: 16px; padding: 20px;
+            display: flex; gap: 12px; border: 2px solid var(--accent);
+        }
+        .promotion-option {
+            width: 60px; height: 60px; font-size: 40px; border-radius: 12px;
+            cursor: pointer; display: flex; align-items: center; justify-content: center;
+            background: #2a2a3e; color: #fff; border: 2px solid transparent;
+            transition: 0.2s;
+        }
+        .promotion-option:hover { border-color: var(--accent); background: #3a3a50; transform: scale(1.1); }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>♛ 血战模式国际象棋</h1>
+        <div class="subtitle" id="modeSubtitle">歼灭模式 · 终极易位</div>
+    </div>
+
+    <div class="status-panel">
+        <div class="turn-indicator">
+            <span class="turn-dot white" id="turnDot"></span>
+            <span id="turnText">白方回合</span>
+        </div>
+        <div id="gameOverBadge" class="game-over-badge" style="display:none;"></div>
+    </div>
+
+    <!-- 联机控制面板 -->
+    <button class="btn btn-rules" onclick="toggleOnlinePanel()">🌐 联机模式</button>
+    <div id="onlinePanel" style="display:none; background: var(--panel-bg); padding: 15px; border-radius: 12px; width: 100%; max-width: 520px; text-align: center;">
+        <div id="roomControls">
+            <button class="btn btn-new" onclick="createRoom()">🏠 创建房间</button>
+            <div style="margin: 10px 0; color: #aaa;">或</div>
+            <input type="text" id="roomInput" placeholder="输入房间号" style="padding: 8px; border-radius: 8px; border: 1px solid var(--accent); background: #2a2a3e; color: #fff; margin-right: 6px;">
+            <button class="btn btn-mode" onclick="joinRoom()">🚪 加入房间</button>
+        </div>
+        <div id="roomInfo" style="display:none; color: var(--accent); font-weight: 600;">
+            房间号：<span id="roomIdDisplay"></span>（你执<span id="myColorDisplay"></span>）
+            <br><span id="waitingHint"></span>
+        </div>
+        <div id="errorMsg" style="color: #e74c3c; margin-top: 8px;"></div>
+    </div>
+
+    <div class="board-outer">
+        <div class="rank-labels" id="rankLabels"></div>
+        <div class="board-inner">
+            <div class="board" id="board"></div>
+            <div class="file-labels" id="fileLabels"></div>
+        </div>
+    </div>
+
+    <div class="btn-row">
+        <button class="btn btn-new" onclick="newGame()">🔄 新游戏</button>
+        <button class="btn btn-undo" onclick="undoMove()">↩ 悔棋</button>
+        <button class="btn btn-mode" id="btnUltimateMode" onclick="toggleUltimateMode()">⚡ 究极模式</button>
+        <button class="btn btn-rules" onclick="toggleRules()">📖 规则书</button>
+    </div>
+</div>
+
+<div class="rules-overlay" id="rulesOverlay" onclick="if(event.target===this)toggleRules()">
+    <div class="rules-card">
+        <button class="rules-close" onclick="toggleRules()">&times;</button>
+        <h2>📜 血战模式规则书</h2>
+        <p>欢迎来到<strong>血战模式国际象棋</strong>！传统的“将杀”已被废除，取而代之的是更加疯狂的全新规则。</p>
+        <h3>⚔️ 核心胜利条件</h3>
+        <ul>
+            <li><strong>歼灭胜利</strong>：<span class="highlight">吃光对方所有棋子</span>即获胜，无需将军或杀王。</li>
+            <li><strong>无子可动判负</strong>：如果一方轮走时没有任何合法移动，则直接判负。</li>
+            <li><strong>王无特权</strong>：王可以被吃掉，没有“应将”强制义务，也没有不能送吃的限制。</li>
+        </ul>
+        <h3>🔄 终极易位（普通模式）</h3>
+        <p>王可以与己方任意棋子进行易位，<strong>不限次数</strong>。规则如下：</p>
+        <ul>
+            <li><strong>共线</strong>：王与伙伴必须位于同一条<strong>车路（横/竖）</strong>或<strong>象路（同色斜线）</strong>上。</li>
+            <li><strong>清空</strong>：两者之间的所有格子必须完全空白。</li>
+            <li><strong>距离</strong>：中间至少空开<strong>两个格子</strong>（即相距≥3格）。</li>
+            <li><strong>移动方式</strong>：采用“取中甩子法”。计算王与伙伴连线的几何中点：
+                <ul>
+                    <li><strong>中点落在格子内</strong>：王移到中点格，伙伴移到紧邻中点另一侧的格子。</li>
+                    <li><strong>中点落在两格边界</strong>：王朝伙伴方向跨边界落至另一侧第一格，伙伴被甩到王新位置旁边的格子。</li>
+                </ul>
+            </li>
+        </ul>
+        <h3>♟️ 兵的特殊规则</h3>
+        <ul>
+            <li><strong>吃过路兵</strong>：完全保留传统规则。</li>
+            <li><strong>升变</strong>：兵到达底线必须立即升变为后、车、象或马，不可不变或变王。</li>
+        </ul>
+        <h3>💀 究极模式 <span class="ultimate-badge">开关切换</span></h3>
+        <p>点击<span style="color:#e74c3c;">「究极模式」</span>按钮后，在原有血战模式基础上增加：</p>
+        <div style="background:rgba(255,80,80,0.1);padding:12px;border-radius:12px;border:1px solid #e74c3c;margin:10px 0;">
+            <span class="highlight">⚡ 王可以与棋盘上<strong>任意棋子</strong>进行终极易位，无论该棋子是己方还是敌方。</span>
+        </div>
+    </div>
+</div>
+
+<div class="promotion-overlay" id="promotionOverlay" style="display:none;">
+    <div class="promotion-dialog" id="promotionDialog"></div>
+</div>
+
+<script>
+    // ======================== 游戏核心逻辑（全局作用域） ========================
+    const WHITE = 'white', BLACK = 'black';
+    const PIECE_UNICODE = {
+        'K':'♔','Q':'♕','R':'♖','B':'♗','N':'♘','P':'♙',
+        'k':'♚','q':'♛','r':'♜','b':'♝','n':'♞','p':'♟'
+    };
+    const INITIAL_BOARD = [
+        ['r','n','b','q','k','b','n','r'],
+        ['p','p','p','p','p','p','p','p'],
+        [null,null,null,null,null,null,null,null],
+        [null,null,null,null,null,null,null,null],
+        [null,null,null,null,null,null,null,null],
+        [null,null,null,null,null,null,null,null],
+        ['P','P','P','P','P','P','P','P'],
+        ['R','N','B','Q','K','B','N','R']
+    ];
+
+    let board, currentTurn, selectedRow, selectedCol;
+    let legalMoves, castlePartners, lastMoveInfo, moveHistory;
+    let gameOver, gameOverMessage, capturedByWhite, capturedByBlack;
+    let enPassantTarget, promotionPending;
+    let ultimateMode = false;
+
+    function cloneBoard(b) { return b.map(r => [...r]); }
+    function pieceColor(p) { return p ? (p===p.toUpperCase()?WHITE:BLACK) : null; }
+    function inBounds(r,c) { return r>=0 && r<8 && c>=0 && c<8; }
+
+    // 终极易位逻辑
+    function getCastlePartners(brd, kingRow, kingCol) {
+        const king = brd[kingRow][kingCol];
+        if (!king || king.toUpperCase()!=='K') return [];
+        const kingColor = pieceColor(king);
+        const partners = [];
+        for (let r=0; r<8; r++) {
+            for (let c=0; c<8; c++) {
+                if (r===kingRow && c===kingCol) continue;
+                const piece = brd[r][c];
+                if (!piece) continue;
+                if (!ultimateMode && pieceColor(piece)!==kingColor) continue;
+                const dr = r-kingRow, dc = c-kingCol;
+                const sameRow = dr===0, sameCol = dc===0, sameDiag = Math.abs(dr)===Math.abs(dc);
+                if (!sameRow && !sameCol && !sameDiag) continue;
+                const dist = Math.max(Math.abs(dr), Math.abs(dc));
+                if (dist < 3) continue;
+                let clear = true;
+                const stepR = dr===0?0:(dr>0?1:-1);
+                const stepC = dc===0?0:(dc>0?1:-1);
+                let cr = kingRow+stepR, cc = kingCol+stepC;
+                while (cr!==r || cc!==c) {
+                    if (brd[cr][cc]!==null) { clear=false; break; }
+                    cr+=stepR; cc+=stepC;
+                }
+                if (!clear) continue;
+                const res = calcCastleResult(kingRow, kingCol, r, c);
+                if (brd[res.npr][res.npc] !== null) continue;
+                partners.push({row:r, col:c});
+            }
+        }
+        return partners;
+    }
+
+    function calcCastleResult(kr, kc, pr, pc) {
+        const dr = pr-kr, dc = pc-kc;
+        const dist = Math.max(Math.abs(dr), Math.abs(dc));
+        let nkr, nkc, npr, npc;
+        if (dist % 2 === 1) {
+            const midR = (kr+pr)/2, midC = (kc+pc)/2;
+            if (dr===0) {
+                if (pc>kc) { nkc=Math.ceil(midC); nkr=kr; npc=nkc-1; npr=kr; }
+                else { nkc=Math.floor(midC); nkr=kr; npc=nkc+1; npr=kr; }
+            } else if (dc===0) {
+                if (pr>kr) { nkr=Math.ceil(midR); nkc=kc; npr=nkr-1; npc=kc; }
+                else { nkr=Math.floor(midR); nkc=kc; npr=nkr+1; npc=kc; }
+            } else {
+                if (pr>kr && pc>kc) { nkr=Math.ceil(midR); nkc=Math.ceil(midC); npr=nkr-1; npc=nkc-1; }
+                else if (pr>kr && pc<kc) { nkr=Math.ceil(midR); nkc=Math.floor(midC); npr=nkr-1; npc=nkc+1; }
+                else if (pr<kr && pc>kc) { nkr=Math.floor(midR); nkc=Math.ceil(midC); npr=nkr+1; npc=nkc-1; }
+                else { nkr=Math.floor(midR); nkc=Math.floor(midC); npr=nkr+1; npc=nkc+1; }
+            }
+        } else {
+            const midR = (kr+pr)/2, midC = (kc+pc)/2;
+            nkr=midR; nkc=midC;
+            if (dr===0) { npr=midR; npc=midC+(midC>pc?1:-1); }
+            else if (dc===0) { npc=midC; npr=midR+(midR>pr?1:-1); }
+            else { const ddr=midR>pr?1:-1, ddc=midC>pc?1:-1; npr=midR+ddr; npc=midC+ddc; }
+        }
+        return {nkr,nkc,npr,npc};
+    }
+
+    function getPseudoMoves(r, c, brd) {
+        const piece = brd[r][c];
+        if (!piece) return [];
+        const moves = [], color = pieceColor(piece), isW = color===WHITE;
+        const dir = isW ? -1 : 1, startRow = isW ? 6 : 1, promoRow = isW ? 0 : 7;
+
+        function add(tr, tc, cap) {
+            if (!inBounds(tr, tc)) return;
+            const t = brd[tr][tc];
+            if (t && pieceColor(t)===color) return;
+            moves.push({row:tr, col:tc, isCapture:!!(t && pieceColor(t)!==color), isCastle:false});
+        }
+        function slide(dR, dC) {
+            for (let i=1; i<8; i++) {
+                const tr = r+dR*i, tc = c+dC*i;
+                if (!inBounds(tr, tc)) break;
+                const t = brd[tr][tc];
+                if (t) {
+                    if (pieceColor(t)!==color) moves.push({row:tr, col:tc, isCapture:true, isCastle:false});
+                    break;
+                }
+                moves.push({row:tr, col:tc, isCapture:false, isCastle:false});
+            }
+        }
+
+        switch (piece.toUpperCase()) {
+            case 'K':
+                for (let dr=-1; dr<=1; dr++) for (let dc=-1; dc<=1; dc++) if (dr||dc) add(r+dr, c+dc);
+                break;
+            case 'Q':
+                for (let dr=-1; dr<=1; dr++) for (let dc=-1; dc<=1; dc++) if (dr||dc) slide(dr, dc);
+                break;
+            case 'R': slide(0,1); slide(0,-1); slide(1,0); slide(-1,0); break;
+            case 'B': slide(1,1); slide(1,-1); slide(-1,1); slide(-1,-1); break;
+            case 'N':
+                for (const [dr,dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) add(r+dr, c+dc);
+                break;
+            case 'P':
+                const fwd = r+dir;
+                if (inBounds(fwd, c) && !brd[fwd][c]) {
+                    moves.push({row:fwd, col:c, isCapture:false, isPromotion:fwd===promoRow});
+                    if (r===startRow && !brd[r+2*dir][c]) moves.push({row:r+2*dir, col:c, isCapture:false, isPawnDouble:true});
+                }
+                for (const dc of [-1,1]) {
+                    const tc = c+dc, tr = r+dir;
+                    if (inBounds(tr, tc)) {
+                        const t = brd[tr][tc];
+                        if (t && pieceColor(t)!==color) moves.push({row:tr, col:tc, isCapture:true, isPromotion:tr===promoRow});
+                        if (enPassantTarget && enPassantTarget.row===tr && enPassantTarget.col===tc) moves.push({row:tr, col:tc, isCapture:true, isEnPassant:true});
+                    }
+                }
+                break;
+        }
+        return moves;
+    }
+
+    function hasAnyLegalMove(brd, turn) {
+        for (let r=0; r<8; r++) for (let c=0; c<8; c++) {
+            const p = brd[r][c];
+            if (!p || pieceColor(p)!==turn) continue;
+            if (getPseudoMoves(r,c,brd).length>0) return true;
+            if (p.toUpperCase()==='K' && getCastlePartners(brd,r,c).length>0) return true;
+        }
+        return false;
+    }
+
+    function checkGameEnd(brd) {
+        let w=0, b=0;
+        for (let r=0; r<8; r++) for (let c=0; c<8; c++) {
+            const p = brd[r][c];
+            if (p && p===p.toUpperCase()) w++; else if (p) b++;
+        }
+        if (w===0) { gameOver=true; gameOverMessage='黑方获胜！白方被全歼！'; return true; }
+        if (b===0) { gameOver=true; gameOverMessage='白方获胜！黑方被全歼！'; return true; }
+        const next = currentTurn===WHITE?BLACK:WHITE;
+        if (!hasAnyLegalMove(brd, next)) {
+            gameOver=true;
+            gameOverMessage = (next===WHITE?'黑方':'白方') + '获胜！对方无子可动！';
+            return true;
+        }
+        return false;
+    }
+
+    function executeMove(fr, fc, tr, tc, isCastle, pr, pc, promo) {
+        const piece = board[fr][fc];
+        let captured = null;
+        if (isCastle) {
+            const res = calcCastleResult(fr, fc, pr, pc);
+            const partner = board[pr][pc];
+            board[fr][fc] = null;
+            board[pr][pc] = null;
+            board[res.nkr][res.nkc] = piece;
+            board[res.npr][res.npc] = partner;
+            lastMoveInfo = {fromRow:fr, fromCol:fc, toRow:res.nkr, toCol:res.nkc, piece, capturedPiece:null, isCastle:true};
+        } else {
+            captured = board[tr][tc];
+            board[tr][tc] = promo || piece;
+            board[fr][fc] = null;
+            lastMoveInfo = {fromRow:fr, fromCol:fc, toRow:tr, toCol:tc, piece:board[tr][tc], capturedPiece:captured, isCastle:false};
+            if (piece.toUpperCase()==='P' && Math.abs(tr-fr)===2) enPassantTarget = {row:(fr+tr)/2, col:fc};
+            else enPassantTarget = null;
+        }
+        if (captured) {
+            if (pieceColor(piece)===WHITE) capturedByWhite.push(captured);
+            else capturedByBlack.push(captured);
+        }
+    }
+
+    function undoLastMove() {
+        if (!moveHistory.length) return false;
+        const s = moveHistory.pop();
+        board = s.board; currentTurn = s.turn; enPassantTarget = s.ep;
+        capturedByWhite = s.cw; capturedByBlack = s.cb; lastMoveInfo = s.lmi;
+        gameOver = false; gameOverMessage = '';
+        clearSelection();
+        renderAll();
+        return true;
+    }
+
+    function clearSelection() { selectedRow = -1; selectedCol = -1; legalMoves = []; castlePartners = []; }
+
+    function renderAll() { renderBoard(); updateStatus(); updateModeButton(); }
+
+    function renderBoard() {
+        const boardEl = document.getElementById('board');
+        boardEl.innerHTML = '';
+        for (let r=0; r<8; r++) {
+            for (let c=0; c<8; c++) {
+                const cell = document.createElement('div');
+                cell.classList.add('cell', (r+c)%2===0?'light':'dark');
+                cell.dataset.row = r; cell.dataset.col = c;
+                if (selectedRow===r && selectedCol===c) cell.classList.add('selected');
+                const move = legalMoves.find(m=>m.row===r && m.col===c);
+                if (move) {
+                    if (move.isCapture || move.isCastle) cell.classList.add('highlight-capture');
+                    else cell.classList.add('highlight-move');
+                }
+                const partner = castlePartners.find(p=>p.row===r && p.col===c);
+                if (partner) {
+                    cell.classList.add('castle-partner');
+                    const partnerPiece = board[r][c];
+                    if (ultimateMode && partnerPiece && pieceColor(partnerPiece) !== pieceColor(board[selectedRow]?.[selectedCol])) {
+                        cell.classList.add('ultimate');
+                    }
+                    const icon = document.createElement('span');
+                    icon.className = 'castle-partner-icon';
+                    icon.textContent = '⇄';
+                    cell.appendChild(icon);
+                }
+                if (lastMoveInfo && !gameOver) {
+                    if (lastMoveInfo.fromRow===r && lastMoveInfo.fromCol===c) cell.classList.add('last-move-from');
+                    if (lastMoveInfo.toRow===r && lastMoveInfo.toCol===c) cell.classList.add('last-move-to');
+                }
+                const piece = board[r][c];
+                if (piece) {
+                    const span = document.createElement('span');
+                    span.classList.add('piece');
+                    span.textContent = PIECE_UNICODE[piece];
+                    if (!gameOver && pieceColor(piece)===currentTurn) span.classList.add('draggable');
+                    cell.appendChild(span);
+                }
+                cell.addEventListener('click', ()=>onCellClick(r,c));
+                boardEl.appendChild(cell);
+            }
+        }
+        renderCoordinates();
+    }
+
+    function renderCoordinates() {
+        document.getElementById('rankLabels').innerHTML = '';
+        document.getElementById('fileLabels').innerHTML = '';
+        for (let r=0; r<8; r++) {
+            const span = document.createElement('span');
+            span.textContent = (8-r).toString();
+            document.getElementById('rankLabels').appendChild(span);
+        }
+        for (const f of ['a','b','c','d','e','f','g','h']) {
+            const span = document.createElement('span');
+            span.textContent = f;
+            document.getElementById('fileLabels').appendChild(span);
+        }
+    }
+
+    function updateStatus() {
+        document.getElementById('turnDot').className = 'turn-dot ' + (currentTurn===WHITE?'white':'black');
+        document.getElementById('turnText').textContent = gameOver ? gameOverMessage : (currentTurn===WHITE?'白方回合':'黑方回合');
+        document.getElementById('gameOverBadge').style.display = gameOver ? 'inline-block' : 'none';
+        document.getElementById('modeSubtitle').textContent = ultimateMode ? '究极血战模式 · 可绑架敌方棋子' : '歼灭模式 · 终极易位';
+    }
+
+    function updateModeButton() {
+        const btn = document.getElementById('btnUltimateMode');
+        btn.textContent = ultimateMode ? '⚡ 关闭究极模式' : '⚡ 究极模式';
+        btn.classList.toggle('ultimate', ultimateMode);
+    }
+
+    function onCellClick(row, col) {
+        if (gameOver || promotionPending) return;
+        const piece = board[row][col];
+        if (selectedRow>=0 && selectedCol>=0 && castlePartners.some(p=>p.row===row && p.col===col)) {
+            performCastle(selectedRow, selectedCol, row, col);
+            return;
+        }
+        if (selectedRow>=0 && selectedCol>=0) {
+            const move = legalMoves.find(m=>m.row===row && m.col===col);
+            if (move) {
+                if (move.isCastle) performCastle(selectedRow, selectedCol, move.castlePartnerRow, move.castlePartnerCol);
+                else if (move.isPromotion) {
+                    promotionPending = {fr:selectedRow, fc:selectedCol, tr:row, tc:col, piece:board[selectedRow][selectedCol]};
+                    showPromotion();
+                } else performNormalMove(selectedRow, selectedCol, row, col);
+                return;
+            }
+        }
+        if (piece && pieceColor(piece)===currentTurn) {
+            selectPiece(row, col);
+            return;
+        }
+        clearSelection();
+        renderAll();
+    }
+
+    function selectPiece(r, c) {
+        selectedRow = r; selectedCol = c;
+        legalMoves = getPseudoMoves(r, c, board);
+        castlePartners = [];
+        if (board[r][c].toUpperCase()==='K') {
+            castlePartners = getCastlePartners(board, r, c);
+            for (const p of castlePartners) {
+                const res = calcCastleResult(r, c, p.row, p.col);
+                legalMoves.push({row:res.nkr, col:res.nkc, isCapture:false, isCastle:true, castlePartnerRow:p.row, castlePartnerCol:p.col});
+            }
+        }
+        renderAll();
+    }
+
+    function performNormalMove(fr, fc, tr, tc) {
+        const saved = { board:cloneBoard(board), turn:currentTurn, ep:enPassantTarget?{...enPassantTarget}:null, cw:[...capturedByWhite], cb:[...capturedByBlack], lmi:lastMoveInfo?{...lastMoveInfo}:null };
+        executeMove(fr, fc, tr, tc, false, -1, -1);
+        moveHistory.push(saved);
+        currentTurn = currentTurn===WHITE?BLACK:WHITE;
+        clearSelection();
+        checkGameEnd(board);
+        renderAll();
+    }
+
+    function performCastle(kr, kc, pr, pc) {
+        const saved = { board:cloneBoard(board), turn:currentTurn, ep:enPassantTarget?{...enPassantTarget}:null, cw:[...capturedByWhite], cb:[...capturedByBlack], lmi:lastMoveInfo?{...lastMoveInfo}:null };
+        executeMove(kr, kc, -1, -1, true, pr, pc);
+        moveHistory.push(saved);
+        currentTurn = currentTurn===WHITE?BLACK:WHITE;
+        clearSelection();
+        checkGameEnd(board);
+        renderAll();
+    }
+
+    function showPromotion() {
+        const overlay = document.getElementById('promotionOverlay');
+        const dialog = document.getElementById('promotionDialog');
+        dialog.innerHTML = '';
+        const color = pieceColor(promotionPending.piece);
+        const pieces = color===WHITE ? ['Q','R','B','N'] : ['q','r','b','n'];
+        for (const p of pieces) {
+            const opt = document.createElement('div');
+            opt.className = 'promotion-option';
+            opt.textContent = PIECE_UNICODE[p];
+            opt.addEventListener('click', () => {
+                overlay.style.display = 'none';
+                completePromotion(p.toUpperCase());
+            });
+            dialog.appendChild(opt);
+        }
+        overlay.style.display = 'flex';
+    }
+
+    function completePromotion(choice) {
+        if (!promotionPending) return;
+        const { fr, fc, tr, tc } = promotionPending;
+        const color = pieceColor(board[fr][fc]);
+        const promo = color===WHITE ? choice : choice.toLowerCase();
+        const saved = {
+            board: cloneBoard(board), turn: currentTurn,
+            ep: enPassantTarget ? {...enPassantTarget} : null,
+            cw: [...capturedByWhite], cb: [...capturedByBlack],
+            lmi: lastMoveInfo ? {...lastMoveInfo} : null
+        };
+        const captured = board[tr][tc];
+        board[tr][tc] = promo;
+        board[fr][fc] = null;
+        if (captured) { if (color===WHITE) capturedByWhite.push(captured); else capturedByBlack.push(captured); }
+        enPassantTarget = null;
+        lastMoveInfo = { fromRow: fr, fromCol: fc, toRow: tr, toCol: tc, piece: promo, capturedPiece: captured, isCastle: false };
+        moveHistory.push(saved);
+        promotionPending = null;
+        currentTurn = currentTurn===WHITE ? BLACK : WHITE;
+        clearSelection();
+        checkGameEnd(board);
+        renderAll();
+    }
+
+    function toggleUltimateMode() {
+        ultimateMode = !ultimateMode;
+        clearSelection();
+        renderAll();
+    }
+
+    function toggleRules() {
+        document.getElementById('rulesOverlay').classList.toggle('show');
+    }
+
+    function newGame() {
+        board = cloneBoard(INITIAL_BOARD);
+        currentTurn = WHITE;
+        clearSelection();
+        lastMoveInfo = null; moveHistory = [];
+        gameOver = false; gameOverMessage = '';
+        capturedByWhite = []; capturedByBlack = [];
+        enPassantTarget = null; promotionPending = null;
+        document.getElementById('promotionOverlay').style.display = 'none';
+        document.getElementById('rulesOverlay').classList.remove('show');
+        renderAll();
+    }
+</script>
+
+<!-- 联机逻辑脚本 -->
+<script>
+    let socket;
+    let myColor = null;
+    let roomId = null;
+    let onlineGameStarted = false;
+    let isMyTurn = false;
+
+    const onlinePanel = document.getElementById('onlinePanel');
+    const roomControls = document.getElementById('roomControls');
+    const roomInfo = document.getElementById('roomInfo');
+    const errorMsg = document.getElementById('errorMsg');
+
+    function toggleOnlinePanel() {
+        onlinePanel.style.display = onlinePanel.style.display === 'none' ? 'block' : 'none';
+    }
+
+    function createRoom() {
+        if (!socket) connectSocket();
+        socket.emit('create-room');
+    }
+
+    function joinRoom() {
+        const input = document.getElementById('roomInput').value.trim();
+        if (!input) {
+            showError('请输入房间号');
+            return;
+        }
+        if (!socket) connectSocket();
+        socket.emit('join-room', input);
+    }
+
+    function connectSocket() {
+        socket = io();
+        socket.on('connect', () => console.log('已连接到服务器'));
+        socket.on('room-created', (data) => {
+            roomId = data.roomId;
+            myColor = data.color;
+            showRoomInfo();
+        });
+        socket.on('room-joined', (data) => {
+            roomId = data.roomId;
+            myColor = data.color;
+            showRoomInfo();
+        });
+        socket.on('game-start', () => {
+            document.getElementById('waitingHint').textContent = '对手已加入，游戏开始！';
+            onlineGameStarted = true;
+            isMyTurn = (myColor === 'white');
+            currentTurn = myColor === 'white' ? WHITE : BLACK;
+            renderAll();
+        });
+        socket.on('opponent-move', (moveData) => {
+            applyOpponentMove(moveData);
+            isMyTurn = true;
+            currentTurn = myColor;
+            clearSelection();
+            checkGameEnd(board);
+            renderAll();
+        });
+        socket.on('opponent-left', () => {
+            alert('对手离开了房间');
+            resetOnline();
+        });
+        socket.on('error', (msg) => showError(msg));
+    }
+
+    function showRoomInfo() {
+        roomControls.style.display = 'none';
+        roomInfo.style.display = 'block';
+        document.getElementById('roomIdDisplay').textContent = roomId;
+        document.getElementById('myColorDisplay').textContent = myColor === 'white' ? '白方' : '黑方';
+        document.getElementById('waitingHint').textContent = '等待对手加入...';
+    }
+
+    function showError(msg) {
+        errorMsg.textContent = msg;
+        setTimeout(() => errorMsg.textContent = '', 3000);
+    }
+
+    function sendMove(moveData) {
+        if (!socket || !roomId) return;
+        socket.emit('move', { roomId, moveData });
+    }
+
+    // 劫持走法函数以发送联机数据
+    const origNormal = performNormalMove;
+    performNormalMove = function(fr, fc, tr, tc) {
+        if (onlineGameStarted && !isMyTurn) return;
+        origNormal(fr, fc, tr, tc);
+        if (onlineGameStarted) {
+            sendMove({ type: 'normal', fr, fc, tr, tc });
+            isMyTurn = false;
+        }
+    };
+
+    const origCastle = performCastle;
+    performCastle = function(kr, kc, pr, pc) {
+        if (onlineGameStarted && !isMyTurn) return;
+        origCastle(kr, kc, pr, pc);
+        if (onlineGameStarted) {
+            sendMove({ type: 'castle', kr, kc, pr, pc });
+            isMyTurn = false;
+        }
+    };
+
+    const origComplete = completePromotion;
+    completePromotion = function(choice) {
+        if (onlineGameStarted && !isMyTurn) return;
+        const { fr, fc, tr, tc } = promotionPending;
+        origComplete(choice);
+        if (onlineGameStarted) {
+            sendMove({ type: 'promotion', choice, fr, fc, tr, tc });
+            isMyTurn = false;
+        }
+    };
+
+    function applyOpponentMove(moveData) {
+        const { type } = moveData;
+        if (type === 'normal') {
+            const { fr, fc, tr, tc } = moveData;
+            executeMove(fr, fc, tr, tc, false, -1, -1);
+        } else if (type === 'castle') {
+            const { kr, kc, pr, pc } = moveData;
+            executeMove(kr, kc, -1, -1, true, pr, pc);
+        } else if (type === 'promotion') {
+            const { fr, fc, tr, tc, choice } = moveData;
+            executeMove(fr, fc, tr, tc, false, -1, -1, choice);
+        }
+    }
+
+    function resetOnline() {
+        onlineGameStarted = false;
+        roomId = null;
+        myColor = null;
+        isMyTurn = false;
+        roomControls.style.display = 'block';
+        roomInfo.style.display = 'none';
+        if (socket) { socket.disconnect(); socket = null; }
+    }
+
+    onlinePanel.style.display = 'none';
+
+    // 初始启动
+    newGame();
+</script>
+</body>
+</html>
